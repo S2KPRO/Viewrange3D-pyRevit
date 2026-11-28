@@ -1,0 +1,138 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="View Range Visualizer"
+        Width="420" Height="680"
+        WindowStartupLocation="CenterScreen"
+        Topmost="True"
+        ResizeMode="CanMinimize"
+        Background="#F4F4F4"
+        FontFamily="Segoe UI">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Border Grid.Row="0" Background="#252526" Padding="16,12">
+            <StackPanel>
+                <TextBlock Text="VIEW RANGE VISUALIZER" Foreground="White"
+                           FontSize="15" FontWeight="Bold"/>
+                <TextBlock Text="Visualize and edit a plan view range in 3D"
+                           Foreground="#BDBDBD" FontSize="11" Margin="0,2,0,0"/>
+            </StackPanel>
+        </Border>
+
+        <!-- Main Content -->
+        <StackPanel Grid.Row="1" Margin="12">
+
+            <!-- Target 3D View Card -->
+            <Border Background="White" BorderBrush="#DCDCDC" BorderThickness="1"
+                    CornerRadius="3" Padding="12" Margin="0,0,0,10">
+                <StackPanel>
+                    <TextBlock Text="TARGET 3D VIEW" FontWeight="Bold" FontSize="11" Foreground="#333"/>
+                    <TextBlock Text="Select the 3D view used for View Range visualization."
+                               FontSize="11" Foreground="#666" Margin="0,2,0,8"/>
+
+                    <ComboBox x:Name="cmb_3d_views" Height="28" DisplayMemberPath="Name" Margin="0,0,0,8"/>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="btn_set_target" Grid.Column="0" Content="SET TARGET"
+                                Height="28" Background="#E6E6E6" BorderBrush="#CCCCCC"/>
+                        <Button x:Name="btn_open_view" Grid.Column="2" Content="OPEN VIEW"
+                                Height="28" Background="#E6E6E6" BorderBrush="#CCCCCC"/>
+                    </Grid>
+
+                    <TextBlock x:Name="txt_target_status" Text="Target 3D view: None"
+                               Foreground="#2E7D32" FontSize="11" Margin="0,8,0,0"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Source Plan View Card -->
+            <Border Background="White" BorderBrush="#DCDCDC" BorderThickness="1"
+                    CornerRadius="3" Padding="12">
+                <StackPanel>
+                    <TextBlock Text="SOURCE PLAN VIEW" FontWeight="Bold" FontSize="11" Foreground="#333"/>
+                    <TextBlock x:Name="txt_source_plan" Text="Source plan: None"
+                               FontSize="11" Foreground="#555" Margin="0,2,0,8"/>
+
+                    <Button x:Name="btn_visualize" Content="VISUALIZE ACTIVE PLAN"
+                            Height="30" Background="#E6E6E6" BorderBrush="#CCCCCC" Margin="0,0,0,6"/>
+                    <Button x:Name="btn_apply" Content="APPLY TO VIEW RANGE"
+                            Height="30" Background="#2E7D32" Foreground="White"
+                            FontWeight="SemiBold" BorderBrush="#1B5E20" Margin="0,0,0,6"/>
+                    <Button x:Name="btn_clear" Content="CLEAR VISUALIZATION"
+                            Height="30" Background="#E6E6E6" BorderBrush="#CCCCCC" Margin="0,0,0,14"/>
+
+                    <!-- 4 Vertical Sliders -->
+                    <Grid Height="245">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <!-- TOP -->
+                        <StackPanel Grid.Column="0" HorizontalAlignment="Center">
+                            <TextBlock Text="TOP" Foreground="#1976D2" FontWeight="Bold"
+                                       FontSize="11" HorizontalAlignment="Center"/>
+                            <TextBlock x:Name="lbl_top" Text="0 mm" FontSize="11"
+                                       HorizontalAlignment="Center" Margin="0,2,0,8"/>
+                            <Slider x:Name="sld_top" Orientation="Vertical" Height="195"
+                                    Minimum="-3000" Maximum="6000" SmallChange="50" LargeChange="250"
+                                    HorizontalAlignment="Center"/>
+                        </StackPanel>
+
+                        <!-- CUT -->
+                        <StackPanel Grid.Column="1" HorizontalAlignment="Center">
+                            <TextBlock Text="CUT" Foreground="#D32F2F" FontWeight="Bold"
+                                       FontSize="11" HorizontalAlignment="Center"/>
+                            <TextBlock x:Name="lbl_cut" Text="0 mm" FontSize="11"
+                                       HorizontalAlignment="Center" Margin="0,2,0,8"/>
+                            <Slider x:Name="sld_cut" Orientation="Vertical" Height="195"
+                                    Minimum="-3000" Maximum="6000" SmallChange="50" LargeChange="250"
+                                    HorizontalAlignment="Center"/>
+                        </StackPanel>
+
+                        <!-- BOTTOM -->
+                        <StackPanel Grid.Column="2" HorizontalAlignment="Center">
+                            <TextBlock Text="BOTTOM" Foreground="#2E7D32" FontWeight="Bold"
+                                       FontSize="11" HorizontalAlignment="Center"/>
+                            <TextBlock x:Name="lbl_bottom" Text="0 mm" FontSize="11"
+                                       HorizontalAlignment="Center" Margin="0,2,0,8"/>
+                            <Slider x:Name="sld_bottom" Orientation="Vertical" Height="195"
+                                    Minimum="-3000" Maximum="6000" SmallChange="50" LargeChange="250"
+                                    HorizontalAlignment="Center"/>
+                        </StackPanel>
+
+                        <!-- DEPTH -->
+                        <StackPanel Grid.Column="3" HorizontalAlignment="Center">
+                            <TextBlock Text="DEPTH" Foreground="#EF6C00" FontWeight="Bold"
+                                       FontSize="11" HorizontalAlignment="Center"/>
+                            <TextBlock x:Name="lbl_depth" Text="0 mm" FontSize="11"
+                                       HorizontalAlignment="Center" Margin="0,2,0,8"/>
+                            <Slider x:Name="sld_depth" Orientation="Vertical" Height="195"
+                                    Minimum="-3000" Maximum="6000" SmallChange="50" LargeChange="250"
+                                    HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+
+        <!-- Status Bar -->
+        <Border Grid.Row="2" Background="White" BorderBrush="#DCDCDC"
+                BorderThickness="0,1,0,0" Padding="12,8">
+            <TextBlock x:Name="txt_status" Text="Ready. Open a Plan View and click 'VISUALIZE ACTIVE PLAN'."
+                       FontSize="11" Foreground="#555"/>
+        </Border>
+    </Grid>
+</Window>
