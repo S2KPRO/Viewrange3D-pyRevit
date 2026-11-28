@@ -1,4 +1,3 @@
-```python
 # -*- coding: utf-8 -*-
 __persistentengine__ = True
 
@@ -449,5 +448,3 @@ if __name__ == "__main__":
     xaml_file = os.path.join(os.path.dirname(__file__), "ui.xaml")
     win = ViewRangeWindow(xaml_file)
     win.show()
-
-```
