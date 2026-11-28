@@ -1,0 +1,29 @@
+Add-Type -AssemblyName System.Drawing
+$bmp = New-Object System.Drawing.Bitmap(96, 96)
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.SmoothingMode = 'AntiAlias'
+$g.Clear([System.Drawing.Color]::Transparent)
+
+$planes = @(
+    @{ Y = 68; Color = [System.Drawing.Color]::FromArgb(200, 239, 108, 0);   Border = [System.Drawing.Color]::FromArgb(255, 239, 108, 0) },   # Depth (Orange)
+    @{ Y = 54; Color = [System.Drawing.Color]::FromArgb(200, 46, 125, 50);   Border = [System.Drawing.Color]::FromArgb(255, 46, 125, 50) },   # Bottom (Green)
+    @{ Y = 40; Color = [System.Drawing.Color]::FromArgb(200, 211, 47, 47);   Border = [System.Drawing.Color]::FromArgb(255, 211, 47, 47) },   # Cut (Red)
+    @{ Y = 26; Color = [System.Drawing.Color]::FromArgb(200, 25, 118, 210);  Border = [System.Drawing.Color]::FromArgb(255, 25, 118, 210) }   # Top (Blue)
+)
+
+foreach ($p in $planes) {
+    $y = $p.Y
+    $pts = @(
+        (New-Object System.Drawing.Point(48, ($y - 16))),
+        (New-Object System.Drawing.Point(86, $y)),
+        (New-Object System.Drawing.Point(48, ($y + 16))),
+        (New-Object System.Drawing.Point(10, $y))
+    )
+    $brush = New-Object System.Drawing.SolidBrush($p.Color)
+    $pen = New-Object System.Drawing.Pen($p.Border, 2.5)
+    $g.FillPolygon($brush, $pts)
+    $g.DrawPolygon($pen, $pts)
+}
+
+$bmp.Save("$PWD\icon.png", [System.Drawing.Imaging.ImageFormat]::Png)
+$g.Dispose(); $bmp.Dispose()
