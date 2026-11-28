@@ -1,0 +1,11 @@
+{
+    "builtin": "False",
+    "default_enabled": "True",
+    "type": "extension",
+    "rocket_mode_compatible": "True",
+    "name": "ViewRangeTools",
+    "description": "3D View Range Visualizer for Revit.",
+    "author": "Your Name",
+    "url": "https://github.com/YourUsername/ViewRange3D-pyRevit.git",
+    "website": "https://github.com/YourUsername/ViewRange3D-pyRevit"
+}
