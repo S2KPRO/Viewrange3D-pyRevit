@@ -3,6 +3,8 @@ __persistentengine__ = True
 
 import os
 from System import Action
+import clr
+clr.AddReference("PresentationCore")
 from System.Windows.Input import Key
 
 from pyrevit import forms, revit
