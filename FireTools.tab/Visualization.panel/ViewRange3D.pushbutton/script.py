@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 __persistentengine__ = True
+
 import os
 from System import Action
+from System.Windows.Input import Key
 
 from pyrevit import forms, revit
 from pyrevit.revit import dc3dserver
@@ -13,7 +15,6 @@ from Autodesk.Revit.DB import (
 from Autodesk.Revit.UI import ExternalEvent, IExternalEventHandler
 
 
-# Color palette (R, G, B) matching the UI sliders
 PLANE_COLORS = {
     "top":    (25, 118, 210),   # Blue
     "cut":    (211, 47, 47),    # Red
@@ -21,7 +22,6 @@ PLANE_COLORS = {
     "depth":  (239, 108, 0),    # Orange
 }
 
-# Tiny Z-offsets to prevent Z-fighting when two planes share the same elevation
 Z_NUDGE = {
     "top":    0.002,
     "cut":    0.001,
@@ -39,7 +39,6 @@ def mm_to_ft(val_mm):
 
 
 def build_plane_meshes(bounds, plane_z):
-    """Build pyRevit dc3dserver Mesh objects for the 4 view range planes."""
     if not bounds or not plane_z:
         return []
 
@@ -75,7 +74,6 @@ def build_plane_meshes(bounds, plane_z):
 
 
 class RevitActionHandler(IExternalEventHandler):
-    """Safely executes Revit API calls triggered from the Modeless WPF window."""
 
     def __init__(self):
         self.pending_action = None
@@ -100,7 +98,6 @@ class ViewRangeWindow(forms.WPFWindow):
         self.uidoc = revit.uidoc
         self.doc = revit.doc
 
-        # Use pyRevit's built-in DirectContext3D server
         self.server = dc3dserver.Server(
             uidoc=self.uidoc,
             name="ViewRangeVisualizerServer",
@@ -112,17 +109,24 @@ class ViewRangeWindow(forms.WPFWindow):
 
         self.target_3d = None
         self.source_plan = None
+        self.is_rcp = False
         self.bounds = None
         self.plane_z = {}
         self.base_elevations = {}
         self.unlimited_flags = {}
-        self._suppress_slider = False
+        self._suppress_events = False
+
+        self.controls = {
+            "top":    (self.sld_top,    self.txt_top),
+            "cut":    (self.sld_cut,    self.txt_cut),
+            "bottom": (self.sld_bottom, self.txt_bottom),
+            "depth":  (self.sld_depth,  self.txt_depth),
+        }
 
         self._load_3d_views()
         self._wire_events()
 
     def _ui(self, func):
-        """Safely update WPF controls from inside an ExternalEvent callback."""
         self.Dispatcher.Invoke(Action(func))
 
     def _run_in_revit(self, func):
@@ -153,12 +157,106 @@ class ViewRangeWindow(forms.WPFWindow):
         self.btn_apply.Click += lambda s, e: self._apply_view_range()
         self.btn_clear.Click += lambda s, e: self._clear_visualization()
 
-        self.sld_top.ValueChanged += lambda s, e: self._on_slider_changed("top", self.sld_top, self.lbl_top)
-        self.sld_cut.ValueChanged += lambda s, e: self._on_slider_changed("cut", self.sld_cut, self.lbl_cut)
-        self.sld_bottom.ValueChanged += lambda s, e: self._on_slider_changed("bottom", self.sld_bottom, self.lbl_bottom)
-        self.sld_depth.ValueChanged += lambda s, e: self._on_slider_changed("depth", self.sld_depth, self.lbl_depth)
+        for key, (slider, textbox) in self.controls.items():
+            slider.ValueChanged += self._make_slider_handler(key)
+            textbox.KeyDown += self._make_keydown_handler(key)
+            textbox.LostFocus += self._make_lostfocus_handler(key)
 
         self.Closed += self._on_closed
+
+    def _make_slider_handler(self, key):
+        def _handler(sender, args):
+            if self._suppress_events or not self.bounds:
+                return
+            self._update_plane_value(key, round(sender.Value))
+        return _handler
+
+    def _make_keydown_handler(self, key):
+        def _handler(sender, args):
+            if args.Key == Key.Enter:
+                self._commit_textbox(key)
+                args.Handled = True
+        return _handler
+
+    def _make_lostfocus_handler(self, key):
+        def _handler(sender, args):
+            self._commit_textbox(key)
+        return _handler
+
+    def _commit_textbox(self, key):
+        if self._suppress_events or not self.bounds or self.unlimited_flags.get(key, False):
+            return
+        slider, textbox = self.controls[key]
+        raw = textbox.Text.strip().replace("mm", "").strip()
+        try:
+            val_mm = int(round(float(raw)))
+        except ValueError:
+            # Revert invalid input back to current slider value
+            self._suppress_events = True
+            textbox.Text = str(int(round(slider.Value)))
+            self._suppress_events = False
+            return
+
+        self._update_plane_value(key, val_mm)
+
+    def _set_control_value(self, key, val_mm):
+        """Updates a slider + textbox pair, expanding slider bounds if needed."""
+        slider, textbox = self.controls[key]
+        if val_mm > slider.Maximum:
+            slider.Maximum = val_mm + 2000
+        if val_mm < slider.Minimum:
+            slider.Minimum = val_mm - 2000
+        slider.Value = val_mm
+        textbox.Text = str(int(round(val_mm)))
+        self.plane_z[key] = self.base_elevations[key] + mm_to_ft(val_mm)
+
+    def _update_plane_value(self, moved_key, new_mm):
+        """Sets the moved plane and auto-clamps neighboring planes to keep View Range valid."""
+        if self.unlimited_flags.get(moved_key, False):
+            return
+
+        self._suppress_events = True
+        self._set_control_value(moved_key, new_mm)
+
+        # Ordered from highest elevation to lowest elevation
+        if self.is_rcp:
+            order = ["depth", "top", "cut"]
+        else:
+            order = ["top", "cut", "bottom", "depth"]
+
+        # Filter out Unlimited planes from clamping
+        active_order = [
+            k for k in order
+            if k in self.plane_z and not self.unlimited_flags.get(k, False)
+        ]
+
+        if moved_key in active_order:
+            idx = active_order.index(moved_key)
+
+            # Push higher planes UP if moved plane exceeded them
+            for i in range(idx - 1, -1, -1):
+                upper_k = active_order[i]
+                lower_k = active_order[i + 1]
+                if self.plane_z[upper_k] < self.plane_z[lower_k]:
+                    req_off_ft = self.plane_z[lower_k] - self.base_elevations[upper_k]
+                    self._set_control_value(upper_k, round(ft_to_mm(req_off_ft)))
+
+            # Push lower planes DOWN if moved plane dropped below them
+            for i in range(idx + 1, len(active_order)):
+                upper_k = active_order[i - 1]
+                lower_k = active_order[i]
+                if self.plane_z[lower_k] > self.plane_z[upper_k]:
+                    req_off_ft = self.plane_z[upper_k] - self.base_elevations[lower_k]
+                    self._set_control_value(lower_k, round(ft_to_mm(req_off_ft)))
+
+        self._suppress_events = False
+        self.txt_status.Text = "Moving the {} visualization plane...".format(moved_key.capitalize())
+
+        def _redraw(uiapp):
+            self.server.meshes = build_plane_meshes(self.bounds, self.plane_z)
+            uiapp.ActiveUIDocument.UpdateAllOpenViews()
+
+        self._run_in_revit(_redraw)
 
     def _set_target_view(self):
         sel = self.cmb_3d_views.SelectedItem
@@ -242,6 +340,7 @@ class ViewRangeWindow(forms.WPFWindow):
                 offsets_mm[key] = round(ft_to_mm(off_ft))
 
             self.source_plan = active
+            self.is_rcp = is_rcp
             self.bounds = bounds
             self.plane_z = plane_z
             self.base_elevations = base_elevs
@@ -251,52 +350,35 @@ class ViewRangeWindow(forms.WPFWindow):
             uidoc.UpdateAllOpenViews()
 
             def _update_ui():
-                self._suppress_slider = True
+                self._suppress_events = True
                 self.txt_source_plan.Text = "Source plan: {}".format(active.Name)
 
-                ui_map = [
-                    ("top",    self.sld_top,    self.lbl_top),
-                    ("cut",    self.sld_cut,    self.lbl_cut),
-                    ("bottom", self.sld_bottom, self.lbl_bottom),
-                    ("depth",  self.sld_depth,  self.lbl_depth),
-                ]
-                for key, slider, label in ui_map:
+                for key, (slider, textbox) in self.controls.items():
                     if key == "bottom" and is_rcp:
                         slider.IsEnabled = False
-                        label.Text = "N/A (RCP)"
+                        textbox.IsEnabled = False
+                        textbox.Text = "N/A"
                         continue
-                    slider.IsEnabled = True
+
+                    is_unlim = unlim_flags[key]
+                    slider.IsEnabled = not is_unlim
+                    textbox.IsEnabled = not is_unlim
+
                     off_mm = offsets_mm[key]
                     if off_mm > slider.Maximum:
                         slider.Maximum = off_mm + 2000
                     if off_mm < slider.Minimum:
                         slider.Minimum = off_mm - 2000
-                    slider.Value = off_mm
-                    label.Text = "Unlimited" if unlim_flags[key] else "{} mm".format(int(off_mm))
 
-                self._suppress_slider = False
+                    slider.Value = off_mm
+                    textbox.Text = "Unlim" if is_unlim else str(int(off_mm))
+
+                self._suppress_events = False
                 self.txt_status.Text = "Visualizing View Range for '{}'.".format(active.Name)
 
             self._ui(_update_ui)
 
         self._run_in_revit(_read_and_draw)
-
-    def _on_slider_changed(self, key, slider, label):
-        if self._suppress_slider or not self.bounds:
-            return
-        if self.unlimited_flags.get(key, False):
-            return
-
-        val_mm = round(slider.Value)
-        label.Text = "{} mm".format(int(val_mm))
-        self.plane_z[key] = self.base_elevations[key] + mm_to_ft(val_mm)
-        self.txt_status.Text = "Moving the {} visualization plane...".format(key.capitalize())
-
-        def _redraw(uiapp):
-            self.server.meshes = build_plane_meshes(self.bounds, self.plane_z)
-            uiapp.ActiveUIDocument.UpdateAllOpenViews()
-
-        self._run_in_revit(_redraw)
 
     def _apply_view_range(self):
         if not self.source_plan:
