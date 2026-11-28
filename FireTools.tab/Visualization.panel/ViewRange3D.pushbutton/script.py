@@ -1,11 +1,9 @@
+```python
 # -*- coding: utf-8 -*-
 __persistentengine__ = True
 
 import os
 from System import Action
-import clr
-clr.AddReference("PresentationCore")
-from System.Windows.Input import Key
 
 from pyrevit import forms, revit
 from pyrevit.revit import dc3dserver
@@ -175,7 +173,7 @@ class ViewRangeWindow(forms.WPFWindow):
 
     def _make_keydown_handler(self, key):
         def _handler(sender, args):
-            if args.Key == Key.Enter:
+            if str(args.Key) in ("Return", "Enter"):
                 self._commit_textbox(key)
                 args.Handled = True
         return _handler
@@ -193,7 +191,6 @@ class ViewRangeWindow(forms.WPFWindow):
         try:
             val_mm = int(round(float(raw)))
         except ValueError:
-            # Revert invalid input back to current slider value
             self._suppress_events = True
             textbox.Text = str(int(round(slider.Value)))
             self._suppress_events = False
@@ -220,13 +217,11 @@ class ViewRangeWindow(forms.WPFWindow):
         self._suppress_events = True
         self._set_control_value(moved_key, new_mm)
 
-        # Ordered from highest elevation to lowest elevation
         if self.is_rcp:
             order = ["depth", "top", "cut"]
         else:
             order = ["top", "cut", "bottom", "depth"]
 
-        # Filter out Unlimited planes from clamping
         active_order = [
             k for k in order
             if k in self.plane_z and not self.unlimited_flags.get(k, False)
@@ -454,3 +449,5 @@ if __name__ == "__main__":
     xaml_file = os.path.join(os.path.dirname(__file__), "ui.xaml")
     win = ViewRangeWindow(xaml_file)
     win.show()
+
+```
