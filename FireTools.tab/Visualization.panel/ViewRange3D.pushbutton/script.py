@@ -16,7 +16,7 @@ from Autodesk.Revit.DB.DirectContext3D import (
     IndexLine, EffectInstance, PrimitiveType
 )
 from Autodesk.Revit.DB.ExternalService import (
-    ExternalServiceRegistry, BuiltInExternalServices
+    ExternalServiceRegistry, ExternalServices
 )
 from Autodesk.Revit.UI import ExternalEvent, IExternalEventHandler
 
@@ -61,7 +61,7 @@ class ViewRangeDC3DServer(IDirectContext3DServer):
         return self._guid
 
     def GetServiceId(self):
-        return BuiltInExternalServices.DirectContext3DService
+        return ExternalServices.BuiltInExternalServices.DirectContext3DService
 
     def GetName(self):
         return "ViewRangeVisualizerServer"
@@ -216,7 +216,7 @@ class ViewRangeWindow(forms.WPFWindow):
 
     def _register_server(self):
         service = ExternalServiceRegistry.GetService(
-            BuiltInExternalServices.DirectContext3DService
+            ExternalServices.BuiltInExternalServices.DirectContext3DService
         )
         service.AddServer(self.server)
         active = List[Guid](service.GetActiveServerIds())
@@ -225,7 +225,7 @@ class ViewRangeWindow(forms.WPFWindow):
 
     def _unregister_server(self):
         service = ExternalServiceRegistry.GetService(
-            BuiltInExternalServices.DirectContext3DService
+            ExternalServices.BuiltInExternalServices.DirectContext3DService
         )
         active = List[Guid]([
             sid for sid in service.GetActiveServerIds()
