@@ -3,13 +3,16 @@ __persistentengine__ = True
 
 import os
 from System import Action
+from System.Windows import Thickness, VerticalAlignment
+from System.Windows.Controls import DockPanel, Dock, CheckBox, RadioButton
 
 from pyrevit import forms, revit
 from pyrevit.revit import dc3dserver
 from Autodesk.Revit.DB import (
     XYZ, ColorWithTransparency, PlanViewPlane, PlanViewRange,
     View3D, ViewPlan, ViewType, ElementId, BuiltInParameter,
-    UnitUtils, UnitTypeId, FilteredElementCollector, Transaction
+    BuiltInCategory, UnitUtils, UnitTypeId, FilteredElementCollector,
+    Transaction
 )
 from Autodesk.Revit.UI import ExternalEvent, IExternalEventHandler
 
@@ -37,7 +40,7 @@ def mm_to_ft(val_mm):
     return UnitUtils.ConvertToInternalUnits(val_mm, UnitTypeId.Millimeters)
 
 
-def build_plane_meshes(bounds, plane_z):
+def build_plane_meshes(bounds, plane_z, draw_vertical_box=False):
     if not bounds or not plane_z:
         return []
 
@@ -54,7 +57,7 @@ def build_plane_meshes(bounds, plane_z):
         p2 = XYZ(max_x, max_y, z)
         p3 = XYZ(min_x, max_y, z)
 
-        fill_color = ColorWithTransparency(r, g, b, 175)
+        fill_color = ColorWithTransparency(r, g, b, 165 if draw_vertical_box else 175)
         edge_color = ColorWithTransparency(r, g, b, 0)
 
         triangles = [
@@ -68,6 +71,20 @@ def build_plane_meshes(bounds, plane_z):
             dc3dserver.Edge(p3, p0, edge_color),
         ]
         meshes.append(dc3dserver.Mesh(edges, triangles))
+
+    # Draw 4 vertical corner posts so Plan Regions stand out as 3D volumes
+    if draw_vertical_box and len(plane_z) >= 2:
+        zs = list(plane_z.values())
+        z_min, z_max = min(zs), max(zs)
+        if z_max > z_min:
+            post_color = ColorWithTransparency(30, 58, 95, 0)
+            posts = [
+                dc3dserver.Edge(XYZ(min_x, min_y, z_min), XYZ(min_x, min_y, z_max), post_color),
+                dc3dserver.Edge(XYZ(max_x, min_y, z_min), XYZ(max_x, min_y, z_max), post_color),
+                dc3dserver.Edge(XYZ(max_x, max_y, z_min), XYZ(max_x, max_y, z_max), post_color),
+                dc3dserver.Edge(XYZ(min_x, max_y, z_min), XYZ(min_x, max_y, z_max), post_color),
+            ]
+            meshes.append(dc3dserver.Mesh(posts, []))
 
     return meshes
 
@@ -90,6 +107,274 @@ class RevitActionHandler(IExternalEventHandler):
         return "ViewRangeVisualizerActionHandler"
 
 
+class PlanRegionWindow(forms.WPFWindow):
+    """Separate modeless window to visualize multiple Plan Regions simultaneously."""
+
+    def __init__(self, xaml_path, parent_window):
+        forms.WPFWindow.__init__(self, xaml_path)
+        self.parent = parent_window
+        self.server = dc3dserver.Server(
+            uidoc=parent_window.uidoc,
+            name="PlanRegionVisualizerServer",
+            description="Visualizes multiple Plan Regions in 3D."
+        )
+
+        # Each entry: {"id": int, "name": str, "bounds": tuple, "checked": bool,
+        #              "base_ft": float, "offsets_mm": dict, "checkbox": CheckBox}
+        self.regions = []
+        self.active_region = None
+        self._suppress_events = False
+
+        self.controls = {
+            "top":    (self.sld_top,    self.txt_top),
+            "cut":    (self.sld_cut,    self.txt_cut),
+            "bottom": (self.sld_bottom, self.txt_bottom),
+            "depth":  (self.sld_depth,  self.txt_depth),
+        }
+
+        self._wire_events()
+        self.refresh_regions()
+
+    def _ui(self, func):
+        self.Dispatcher.Invoke(Action(func))
+
+    def _wire_events(self):
+        self.btn_refresh.Click += lambda s, e: self.refresh_regions()
+        self.btn_select_all.Click += lambda s, e: self._set_all_checked(True)
+        self.btn_clear_regions.Click += lambda s, e: self._set_all_checked(False)
+
+        for key, (slider, textbox) in self.controls.items():
+            slider.ValueChanged += self._make_slider_handler(key)
+            textbox.KeyDown += self._make_keydown_handler(key)
+            textbox.LostFocus += self._make_lostfocus_handler(key)
+
+        self.Closed += self._on_closed
+
+    def refresh_regions(self):
+        def _fetch(uiapp):
+            uidoc = uiapp.ActiveUIDocument
+            doc = uidoc.Document
+            plan = self.parent.source_plan
+
+            if not plan:
+                if isinstance(uidoc.ActiveView, ViewPlan):
+                    plan = uidoc.ActiveView
+                else:
+                    self._ui(lambda: setattr(
+                        self.txt_status, "Text",
+                        "Visualize a Plan View in the main window first."
+                    ))
+                    return
+
+            base_ft = plan.GenLevel.ProjectElevation if plan.GenLevel else 0.0
+            default_offsets = {
+                "top":    int(round(self.parent.sld_top.Value)),
+                "cut":    int(round(self.parent.sld_cut.Value)),
+                "bottom": int(round(self.parent.sld_bottom.Value)),
+                "depth":  int(round(self.parent.sld_depth.Value)),
+            }
+
+            # Preserve existing offsets/check state if refreshing
+            prev_by_id = {r["id"]: r for r in self.regions}
+
+            collector = FilteredElementCollector(doc, plan.Id)\
+                .OfCategory(BuiltInCategory.OST_PlanRegion)\
+                .WhereElementIsNotElementType()
+
+            found = []
+            for idx, el in enumerate(collector, 1):
+                bb = el.get_BoundingBox(plan)
+                if not bb:
+                    continue
+                el_id = el.Id.Value if hasattr(el.Id, "Value") else el.Id.IntegerValue
+                prev = prev_by_id.get(el_id)
+                found.append({
+                    "id": el_id,
+                    "name": "Plan Region {} (ID: {})".format(idx, el_id),
+                    "bounds": (bb.Min.X, bb.Min.Y, bb.Max.X, bb.Max.Y),
+                    "checked": prev["checked"] if prev else False,
+                    "base_ft": base_ft,
+                    "offsets_mm": dict(prev["offsets_mm"]) if prev else dict(default_offsets),
+                    "checkbox": None,
+                })
+
+            self.regions = found
+
+            def _populate_ui():
+                self.pnl_regions.Children.Clear()
+                self.active_region = None
+                self.txt_editing_region.Text = "Editing: None selected"
+
+                if not self.regions:
+                    self.txt_status.Text = "No Plan Regions found in '{}'.".format(plan.Name)
+                    self._redraw_regions()
+                    return
+
+                for reg in self.regions:
+                    row = DockPanel()
+                    row.Margin = Thickness(0, 2, 0, 2)
+
+                    rb = RadioButton()
+                    rb.Content = "Edit"
+                    rb.GroupName = "ActivePlanRegion"
+                    rb.VerticalAlignment = VerticalAlignment.Center
+                    DockPanel.SetDock(rb, Dock.Right)
+                    rb.Checked += self._make_edit_handler(reg)
+
+                    cb = CheckBox()
+                    cb.Content = reg["name"]
+                    cb.IsChecked = reg["checked"]
+                    cb.VerticalAlignment = VerticalAlignment.Center
+                    cb.Checked += self._make_check_handler(reg, True)
+                    cb.Unchecked += self._make_check_handler(reg, False)
+                    reg["checkbox"] = cb
+
+                    row.Children.Add(rb)
+                    row.Children.Add(cb)
+                    self.pnl_regions.Children.Add(row)
+
+                self.txt_status.Text = "Found {} Plan Region(s) in '{}'.".format(
+                    len(self.regions), plan.Name
+                )
+                self._redraw_regions()
+
+            self._ui(_populate_ui)
+
+        self.parent._run_in_revit(_fetch)
+
+    def _make_check_handler(self, reg, state):
+        def _handler(sender, args):
+            reg["checked"] = state
+            self._redraw_regions()
+        return _handler
+
+    def _make_edit_handler(self, reg):
+        def _handler(sender, args):
+            self.active_region = reg
+            self.txt_editing_region.Text = "Editing: {}".format(reg["name"])
+            if not reg["checked"] and reg["checkbox"]:
+                reg["checkbox"].IsChecked = True
+            self._load_region_into_sliders(reg)
+        return _handler
+
+    def _set_all_checked(self, state):
+        for reg in self.regions:
+            reg["checked"] = state
+            if reg["checkbox"]:
+                reg["checkbox"].IsChecked = state
+        self._redraw_regions()
+
+    def _load_region_into_sliders(self, reg):
+        self._suppress_events = True
+        for key, (slider, textbox) in self.controls.items():
+            val_mm = reg["offsets_mm"][key]
+            if val_mm > slider.Maximum:
+                slider.Maximum = val_mm + 2000
+            if val_mm < slider.Minimum:
+                slider.Minimum = val_mm - 2000
+            slider.Value = val_mm
+            textbox.Text = str(int(round(val_mm)))
+        self._suppress_events = False
+
+    def _make_slider_handler(self, key):
+        def _handler(sender, args):
+            if self._suppress_events or not self.active_region:
+                return
+            self._update_active_region(key, round(sender.Value))
+        return _handler
+
+    def _make_keydown_handler(self, key):
+        def _handler(sender, args):
+            if str(args.Key) in ("Return", "Enter"):
+                self._commit_textbox(key)
+                args.Handled = True
+        return _handler
+
+    def _make_lostfocus_handler(self, key):
+        def _handler(sender, args):
+            self._commit_textbox(key)
+        return _handler
+
+    def _commit_textbox(self, key):
+        if self._suppress_events or not self.active_region:
+            return
+        slider, textbox = self.controls[key]
+        raw = textbox.Text.strip().replace("mm", "").strip()
+        try:
+            val_mm = int(round(float(raw)))
+        except ValueError:
+            self._suppress_events = True
+            textbox.Text = str(int(round(slider.Value)))
+            self._suppress_events = False
+            return
+        self._update_active_region(key, val_mm)
+
+    def _set_control(self, key, val_mm):
+        slider, textbox = self.controls[key]
+        if val_mm > slider.Maximum:
+            slider.Maximum = val_mm + 2000
+        if val_mm < slider.Minimum:
+            slider.Minimum = val_mm - 2000
+        slider.Value = val_mm
+        textbox.Text = str(int(round(val_mm)))
+        self.active_region["offsets_mm"][key] = int(round(val_mm))
+
+    def _update_active_region(self, moved_key, new_mm):
+        self._suppress_events = True
+        self._set_control(moved_key, new_mm)
+
+        order = ["depth", "top", "cut"] if self.parent.is_rcp else ["top", "cut", "bottom", "depth"]
+        if moved_key in order:
+            idx = order.index(moved_key)
+            offsets = self.active_region["offsets_mm"]
+
+            for i in range(idx - 1, -1, -1):
+                up_k, low_k = order[i], order[i + 1]
+                if offsets[up_k] < offsets[low_k]:
+                    self._set_control(up_k, offsets[low_k])
+
+            for i in range(idx + 1, len(order)):
+                up_k, low_k = order[i - 1], order[i]
+                if offsets[low_k] > offsets[up_k]:
+                    self._set_control(low_k, offsets[up_k])
+
+        self._suppress_events = False
+        self.txt_status.Text = "Adjusted {} for {}.".format(
+            moved_key.capitalize(), self.active_region["name"]
+        )
+        self._redraw_regions()
+
+    def _redraw_regions(self):
+        all_meshes = []
+        for reg in self.regions:
+            if not reg["checked"]:
+                continue
+            base = reg["base_ft"]
+            plane_z = {
+                k: base + mm_to_ft(v)
+                for k, v in reg["offsets_mm"].items()
+                if not (k == "bottom" and self.parent.is_rcp)
+            }
+            all_meshes.extend(build_plane_meshes(reg["bounds"], plane_z, draw_vertical_box=True))
+
+        def _apply_meshes(uiapp):
+            self.server.meshes = all_meshes
+            uiapp.ActiveUIDocument.UpdateAllOpenViews()
+
+        self.parent._run_in_revit(_apply_meshes)
+
+    def _on_closed(self, sender, args):
+        self.parent.region_window = None
+        def _cleanup(uiapp):
+            try:
+                self.server.meshes = []
+                self.server.remove_server()
+                uiapp.ActiveUIDocument.UpdateAllOpenViews()
+            except Exception:
+                pass
+        self.parent._run_in_revit(_cleanup)
+
+
 class ViewRangeWindow(forms.WPFWindow):
 
     def __init__(self, xaml_path):
@@ -108,6 +393,7 @@ class ViewRangeWindow(forms.WPFWindow):
 
         self.target_3d = None
         self.source_plan = None
+        self.region_window = None
         self.is_rcp = False
         self.bounds = None
         self.plane_z = {}
@@ -149,12 +435,38 @@ class ViewRangeWindow(forms.WPFWindow):
             self.target_3d = views_3d[default_idx]
             self.txt_target_status.Text = "Target 3D view: {}".format(self.target_3d.Name)
 
+    def _refresh_3d_views(self):
+        def _fetch(uiapp):
+            doc = uiapp.ActiveUIDocument.Document
+            views_3d = [
+                v for v in FilteredElementCollector(doc).OfClass(View3D)
+                if not v.IsTemplate
+            ]
+            views_3d.sort(key=lambda v: v.Name)
+            current_id = self.target_3d.Id if self.target_3d else None
+
+            def _update_combo():
+                self.cmb_3d_views.ItemsSource = views_3d
+                if current_id:
+                    for i, v in enumerate(views_3d):
+                        if v.Id == current_id:
+                            self.cmb_3d_views.SelectedIndex = i
+                            return
+                if views_3d:
+                    self.cmb_3d_views.SelectedIndex = 0
+
+            self._ui(_update_combo)
+
+        self._run_in_revit(_fetch)
+
     def _wire_events(self):
+        self.cmb_3d_views.DropDownOpened += lambda s, e: self._refresh_3d_views()
         self.btn_set_target.Click += lambda s, e: self._set_target_view()
         self.btn_open_view.Click += lambda s, e: self._open_target_view()
         self.btn_visualize.Click += lambda s, e: self._visualize_active_plan()
         self.btn_apply.Click += lambda s, e: self._apply_view_range()
         self.btn_clear.Click += lambda s, e: self._clear_visualization()
+        self.btn_plan_regions.Click += lambda s, e: self._open_plan_regions()
 
         for key, (slider, textbox) in self.controls.items():
             slider.ValueChanged += self._make_slider_handler(key)
@@ -162,6 +474,15 @@ class ViewRangeWindow(forms.WPFWindow):
             textbox.LostFocus += self._make_lostfocus_handler(key)
 
         self.Closed += self._on_closed
+
+    def _open_plan_regions(self):
+        if self.region_window is not None:
+            self.region_window.Activate()
+            self.region_window.refresh_regions()
+            return
+        pr_xaml = os.path.join(os.path.dirname(__file__), "plan_regions.xaml")
+        self.region_window = PlanRegionWindow(pr_xaml, self)
+        self.region_window.show()
 
     def _make_slider_handler(self, key):
         def _handler(sender, args):
@@ -198,7 +519,6 @@ class ViewRangeWindow(forms.WPFWindow):
         self._update_plane_value(key, val_mm)
 
     def _set_control_value(self, key, val_mm):
-        """Updates a slider + textbox pair, expanding slider bounds if needed."""
         slider, textbox = self.controls[key]
         if val_mm > slider.Maximum:
             slider.Maximum = val_mm + 2000
@@ -209,18 +529,13 @@ class ViewRangeWindow(forms.WPFWindow):
         self.plane_z[key] = self.base_elevations[key] + mm_to_ft(val_mm)
 
     def _update_plane_value(self, moved_key, new_mm):
-        """Sets the moved plane and auto-clamps neighboring planes to keep View Range valid."""
         if self.unlimited_flags.get(moved_key, False):
             return
 
         self._suppress_events = True
         self._set_control_value(moved_key, new_mm)
 
-        if self.is_rcp:
-            order = ["depth", "top", "cut"]
-        else:
-            order = ["top", "cut", "bottom", "depth"]
-
+        order = ["depth", "top", "cut"] if self.is_rcp else ["top", "cut", "bottom", "depth"]
         active_order = [
             k for k in order
             if k in self.plane_z and not self.unlimited_flags.get(k, False)
@@ -229,18 +544,14 @@ class ViewRangeWindow(forms.WPFWindow):
         if moved_key in active_order:
             idx = active_order.index(moved_key)
 
-            # Push higher planes UP if moved plane exceeded them
             for i in range(idx - 1, -1, -1):
-                upper_k = active_order[i]
-                lower_k = active_order[i + 1]
+                upper_k, lower_k = active_order[i], active_order[i + 1]
                 if self.plane_z[upper_k] < self.plane_z[lower_k]:
                     req_off_ft = self.plane_z[lower_k] - self.base_elevations[upper_k]
                     self._set_control_value(upper_k, round(ft_to_mm(req_off_ft)))
 
-            # Push lower planes DOWN if moved plane dropped below them
             for i in range(idx + 1, len(active_order)):
-                upper_k = active_order[i - 1]
-                lower_k = active_order[i]
+                upper_k, lower_k = active_order[i - 1], active_order[i]
                 if self.plane_z[lower_k] > self.plane_z[upper_k]:
                     req_off_ft = self.plane_z[upper_k] - self.base_elevations[lower_k]
                     self._set_control_value(lower_k, round(ft_to_mm(req_off_ft)))
@@ -268,7 +579,7 @@ class ViewRangeWindow(forms.WPFWindow):
         self._run_in_revit(lambda uiapp: uiapp.ActiveUIDocument.RequestViewChange(v3d))
         self.txt_status.Text = "Switched to 3D view: {}".format(v3d.Name)
 
-    def _get_xy_bounds(self, plan_view):
+    def _get_xy_bounds(self, doc, plan_view):
         if self.target_3d and self.target_3d.IsSectionBoxActive:
             sb = self.target_3d.GetSectionBox()
             tr = sb.Transform
@@ -279,6 +590,20 @@ class ViewRangeWindow(forms.WPFWindow):
         if plan_view.CropBoxActive:
             cb = plan_view.CropBox
             return (cb.Min.X, cb.Min.Y, cb.Max.X, cb.Max.Y)
+
+        if self.target_3d:
+            min_x = min_y = float("inf")
+            max_x = max_y = float("-inf")
+            for el in FilteredElementCollector(doc, self.target_3d.Id).WhereElementIsNotElementType():
+                bb = el.get_BoundingBox(self.target_3d)
+                if bb:
+                    min_x = min(min_x, bb.Min.X)
+                    min_y = min(min_y, bb.Min.Y)
+                    max_x = max(max_x, bb.Max.X)
+                    max_y = max(max_y, bb.Max.Y)
+            if min_x < max_x and min_y < max_y:
+                pad = 5.0
+                return (min_x - pad, min_y - pad, max_x + pad, max_y + pad)
 
         return (-50.0, -50.0, 50.0, 50.0)
 
@@ -312,7 +637,7 @@ class ViewRangeWindow(forms.WPFWindow):
 
             vr = active.GetViewRange()
             is_rcp = (active.ViewType == ViewType.CeilingPlan)
-            bounds = self._get_xy_bounds(active)
+            bounds = self._get_xy_bounds(doc, active)
 
             plane_defs = [
                 ("top",    PlanViewPlane.TopClipPlane),
@@ -371,6 +696,9 @@ class ViewRangeWindow(forms.WPFWindow):
 
                 self._suppress_events = False
                 self.txt_status.Text = "Visualizing View Range for '{}'.".format(active.Name)
+
+                if self.region_window is not None:
+                    self.region_window.refresh_regions()
 
             self._ui(_update_ui)
 
@@ -433,6 +761,12 @@ class ViewRangeWindow(forms.WPFWindow):
         self._run_in_revit(_clear)
 
     def _on_closed(self, sender, args):
+        if self.region_window is not None:
+            try:
+                self.region_window.Close()
+            except Exception:
+                pass
+
         def _cleanup(uiapp):
             try:
                 self.server.meshes = []
