@@ -2,6 +2,13 @@
 __persistentengine__ = True
 
 import os
+import clr
+clr.AddReference("PresentationFramework")
+
+from System import Action
+from System.Windows import Thickness, VerticalAlignment
+from System.Windows.Controls import DockPanel, Dock, CheckBox, RadioButton
+import os
 from System import Action
 from System.Windows import Thickness, VerticalAlignment
 from System.Windows.Controls import DockPanel, Dock, CheckBox, RadioButton
